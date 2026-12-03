@@ -1,0 +1,4 @@
+# Edited on Windows, run on Linux (Kaggle): keep LF so shell/Python files never pick up CRLF.
+* text=auto eol=lf
+*.png binary
+*.pt binary
