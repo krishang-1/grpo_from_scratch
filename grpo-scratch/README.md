@@ -21,9 +21,10 @@ grpo/
   policy.py       rollouts (contiguous groups), EOS masking, per-token log-probs
   trainer.py      the loop: rollout -> reward -> advantage -> ref/old logps -> update; checkpoint/resume
   evaluate.py     greedy accuracy, unbiased pass@k (Chen et al., 2021)
+  merge.py        task vectors from LoRA (dense deltas), alpha-scaling, soups, DARE, TIES, weight patcher
   data.py         fixed train/dev/test splits, resumable prompt sampler
-scripts/          train.py, eval.py, plot.py
-tests/            42 offline tests on a tiny random Qwen2 model (CPU, ~6 s)
+scripts/          train.py, eval.py, plot.py, merge_eval.py
+tests/            50 offline tests on a tiny random Qwen2 model (CPU, ~6 s)
 kaggle/KAGGLE.md  exact notebook cells for 2×T4, parallel runs, resume across sessions
 ```
 
@@ -37,6 +38,8 @@ The tests check the properties that hand-written RL code usually gets silently w
 - **KL:** zero when policy = reference; matches the closed form of k3.
 - **LoRA:** identity at init; adapters-off reproduces the base model exactly;
   merged weights reproduce the adapted model.
+- **Merging:** dense deltas reproduce the adapter exactly; patching restores the base bit-for-bit;
+  averaging LoRA factors (instead of products) is shown to be wrong; DARE is unbiased; TIES trims, elects, disjoint-means.
 - **Loop:** micro-batch aggregation equals the full-batch loss; resume restores
   step, data order and RNG; end to end, GRPO raises a learnable toy reward
   from about 0.3 to above 0.99.

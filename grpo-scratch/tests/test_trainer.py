@@ -80,3 +80,16 @@ def test_grpo_increases_a_learnable_reward(tmp_path, tiny_tok, toy_problems):
 def test_cli_parsing():
     cfg = parse_config(["--group_size", "4", "--filter_zero_var", "true", "--beta", "0"])
     assert cfg.group_size == 4 and cfg.filter_zero_var is True and cfg.beta == 0.0
+
+
+def test_auto_dtype_picks_fp16_on_turing_and_bf16_on_ampere(monkeypatch):
+    """Regression: torch says bf16 is 'supported' on a T4, but it has no bf16 tensor cores."""
+    from grpo.trainer import resolve_dtype
+    cuda = torch.device("cuda", 0)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))  # T4
+    assert resolve_dtype("auto", cuda) == torch.float16
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))  # A100
+    assert resolve_dtype("auto", cuda) == torch.bfloat16
+    assert resolve_dtype("fp16", cuda) == torch.float16 and resolve_dtype("bf16", cuda) == torch.bfloat16
+    assert resolve_dtype("auto", torch.device("cpu")) == torch.float32

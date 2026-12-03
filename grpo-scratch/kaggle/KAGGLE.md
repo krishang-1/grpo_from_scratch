@@ -1,68 +1,82 @@
 # Running on Kaggle (2×T4)
 
-Notebook settings: **Accelerator → GPU T4 x2**, **Internet → On**.
-Add a secret named `HF_TOKEN` (Add-ons → Secrets) holding a Hugging Face token with
-write access. It's needed only for pushing checkpoints so a later session can resume.
+Notebook: `grpo-from-scratch-runs` (private). Settings: **Accelerator → GPU T4 x2**, **Internet → On**,
+secret **`HF_TOKEN`** attached (Add-ons → Secrets), with write access, used to push checkpoints so later
+sessions can resume. Kaggle cells run on Linux: shell cells start with `%%bash`.
 
-Kaggle cells run on Linux. Use a `%%bash` first line for shell cells, as below.
+Paths: the repo is `krishang-1/grpo_from_scratch`, with the code in its `grpo-scratch/` subfolder.
 
-## Cell 1: get the code and check it
+## Cell 1: load the HF token (Python cell)
+```python
+import os
+try:
+    from kaggle_secrets import UserSecretsClient
+    os.environ['HF_TOKEN'] = UserSecretsClient().get_secret('HF_TOKEN')
+    print('HF_TOKEN loaded: checkpoints will be pushed to the HF Hub')
+except Exception as e:
+    print('No HF_TOKEN secret, checkpoints stay in /kaggle/working:', type(e).__name__)
+```
+Environment variables set in a Python cell are inherited by later `%%bash` cells.
+
+## Cell 2: fresh clone + tests
 ```bash
 %%bash
 cd /kaggle/working
-rm -rf grpo-scratch
-git clone https://github.com/krishang-1/grpo-scratch.git
-cd grpo-scratch
-nvidia-smi --query-gpu=name,memory.total --format=csv
-python -c "import torch, transformers; print(torch.__version__, transformers.__version__)"
-python -m pytest tests -q
+rm -rf grpo_from_scratch
+git clone -q https://github.com/krishang-1/grpo_from_scratch.git
+cd grpo_from_scratch/grpo-scratch
+git log --oneline -1
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+python -m pytest tests -q -p no:warnings 2>&1 | tail -n 2
 ```
 
-## Cell 2: HF token for checkpoint pushes (Python cell)
-```python
-import os
-from kaggle_secrets import UserSecretsClient
-os.environ["HF_TOKEN"] = UserSecretsClient().get_secret("HF_TOKEN")
-```
-Environment variables set in a Python cell are inherited by later `%%bash` cells in the same session.
-
-## Cell 3 (M0): baseline + timing
+## Cell 3: two runs in parallel, one per GPU (the M1 cell)
 ```bash
 %%bash
-cd /kaggle/working/grpo-scratch
+cd /kaggle/working/grpo_from_scratch/grpo-scratch
 mkdir -p runs
-python scripts/eval.py --split dev --out runs/base_dev_greedy.json
-python scripts/train.py --output_dir runs/timing --steps 3 --eval_every 0 --save_every 0
+HUB0=''
+HUB1=''
+if [ -n "$HF_TOKEN" ]; then HUB0='--hub_repo krishang-raju/grpo-R0_s0'; HUB1='--hub_repo krishang-raju/grpo-R1_s0'; fi
+COMMON='--steps 200 --temperature 0.8 --max_new_tokens 512 --micro_batch_size 16 --eval_every 50'
+CUDA_VISIBLE_DEVICES=0 python scripts/train.py --output_dir runs/R0_s0 $COMMON $HUB0 > runs/R0_s0.log 2>&1 &
+P1=$!
+CUDA_VISIBLE_DEVICES=1 python scripts/train.py --output_dir runs/R1_s0 --beta 0 $COMMON $HUB1 > runs/R1_s0.log 2>&1 &
+P2=$!
+wait $P1 $P2
+grep '\[eval\]' runs/R0_s0.log runs/R1_s0.log
+python scripts/plot.py runs/R0_s0 runs/R1_s0 --out runs/R0_vs_R1.png
 ```
-Write down `t_total` per step and the peak memory (`nvidia-smi` in another cell while it runs).
+Run unattended with **Save Version → Save & Run All (Commit)** (up to 12 h; `/kaggle/working` becomes the
+version output). Training output goes to the `.log` files, so Kaggle's log shows nothing until the end;
+progress is visible through the checkpoints pushed to the HF repos every 25 steps.
 
-## Cell 4: two runs in parallel, one per GPU
-```bash
-%%bash
-cd /kaggle/working/grpo-scratch
-mkdir -p runs
-CUDA_VISIBLE_DEVICES=0 python scripts/train.py --output_dir runs/R0_s0 --steps 200 --hub_repo krishang-raju/grpo-R0_s0 > runs/R0_s0.log 2>&1 &
-CUDA_VISIBLE_DEVICES=1 python scripts/train.py --output_dir runs/R1_s0 --steps 200 --beta 0 --hub_repo krishang-raju/grpo-R1_s0 > runs/R1_s0.log 2>&1 &
-wait
-tail -n 3 runs/R0_s0.log runs/R1_s0.log
-```
-`wait` keeps the cell alive until both finish. That matters for **Save Version → Save & Run All
-(Commit)**, which runs headless for up to 12 h and keeps `/kaggle/working` as the version output.
-In an interactive session, check progress from another cell with `tail -n 5 runs/R0_s0.log`.
-
-## Cell 5: resume in a new session (Python cell, before relaunching the same command)
+## Resume or reuse finished runs (Python cell, before relaunching or evaluating)
 ```python
 from huggingface_hub import snapshot_download
 for run in ["R0_s0", "R1_s0"]:
     snapshot_download(repo_id=f"krishang-raju/grpo-{run}",
-                      local_dir=f"/kaggle/working/grpo-scratch/runs/{run}")
+                      local_dir=f"/kaggle/working/grpo_from_scratch/grpo-scratch/runs/{run}")
 ```
-Then re-run Cell 4 unchanged. The trainer finds `runs/<name>/checkpoint/` and continues from that
-step: same data order, same RNG state, same optimizer moments.
+Re-running a training command with the same `--output_dir` continues from `runs/<name>/checkpoint/`
+(same data order, RNG state and optimizer moments).
+
+## Merging experiments Q1–Q3 (after M1; one GPU each)
+```bash
+%%bash
+cd /kaggle/working/grpo_from_scratch/grpo-scratch
+CUDA_VISIBLE_DEVICES=0 python scripts/merge_eval.py --mode scale --runs runs/R0_s0/checkpoint --alphas 0,0.25,0.5,0.75,1,1.25,1.5,2 --out runs/merge_q1.jsonl > runs/q1.log 2>&1 &
+P1=$!
+CUDA_VISIBLE_DEVICES=1 bash -c 'python scripts/merge_eval.py --mode soup --runs runs/R0_s0/checkpoint,runs/R1_s0/checkpoint --out runs/merge_q2.jsonl && python scripts/merge_eval.py --mode dare --runs runs/R0_s0/checkpoint --ps 0,0.5,0.7,0.9,0.99 --out runs/merge_q3.jsonl' > runs/q23.log 2>&1 &
+P2=$!
+wait $P1 $P2
+cat runs/merge_q1.jsonl runs/merge_q2.jsonl runs/merge_q3.jsonl
+```
+Then the pass@k version of Q1 (slower, sampled): add `--n_samples 16 --ks 1,4,16 --temperature 1.0`.
 
 ## Plots
 ```bash
 %%bash
-cd /kaggle/working/grpo-scratch
+cd /kaggle/working/grpo_from_scratch/grpo-scratch
 python scripts/plot.py runs/R0_s0 runs/R1_s0 --out plots/R0_vs_R1.png
 ```

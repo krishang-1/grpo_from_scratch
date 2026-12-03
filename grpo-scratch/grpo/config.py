@@ -46,7 +46,7 @@ class GRPOConfig:
     warmup_steps: int = 10
     weight_decay: float = 0.0
     max_grad_norm: float = 1.0
-    micro_batch_size: int = 4
+    micro_batch_size: int = 8
     grad_checkpointing: bool = True
 
     # bookkeeping

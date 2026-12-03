@@ -37,7 +37,11 @@ def resolve_dtype(name: str, device: torch.device) -> torch.dtype:
         return torch.float16
     if name == "bf16":
         return torch.bfloat16
-    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16  # T4 -> fp16
+    # bf16 only where the GPU has native bf16 tensor cores (Ampere, compute capability >= 8.0).
+    # torch.cuda.is_bf16_supported() also returns True on a T4 (Turing, 7.5), where bf16 runs on a
+    # slow fallback path: that silently put every December run in bf16 until profiling caught it.
+    major, _ = torch.cuda.get_device_capability(device)
+    return torch.bfloat16 if major >= 8 else torch.float16
 
 
 def set_seed(seed: int) -> None:
@@ -79,6 +83,7 @@ class Trainer:
         if model is None:
             model, tokenizer = load_policy(cfg, self.device)
         self.model, self.tok = model, tokenizer
+        self.device = next(self.model.parameters()).device  # an injected model decides; caught on Kaggle (CPU test model + visible GPU)
         self.n_lora_layers = prepare_model(self.model, cfg)
         if train_problems is None:
             train_problems, dev_problems, _ = load_gsm8k(cfg.dev_size, name=cfg.dataset)
@@ -272,7 +277,8 @@ class Trainer:
             self.step += 1
             m["step"] = self.step
             self._log("train.jsonl", m)
-            print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in m.items()}), flush=True)
+            # 4 significant figures, not 4 decimals: warmup lr (2e-6) used to print as 0.0
+            print(json.dumps({k: (float(f"{v:.4g}") if isinstance(v, float) else v) for k, v in m.items()}), flush=True)
             if self.dev and cfg.eval_every > 0 and self.step % cfg.eval_every == 0:
                 print("[eval]", self.run_eval())
             if cfg.save_every > 0 and (self.step % cfg.save_every == 0 or self.step == cfg.steps):
