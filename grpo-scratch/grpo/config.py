@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 class GRPOConfig:
     # model / data
     model_name: str = "Qwen/Qwen2.5-0.5B-Instruct"
-    dataset: str = "openai/gsm8k"
+    task: str = "gsm8k"              # gsm8k | mbpp  (see grpo/tasks.py)
+    dataset: str = ""                # "" = the task's default HF dataset
     dev_size: int = 200
     output_dir: str = "runs/default"
     seed: int = 0
@@ -37,6 +38,9 @@ class GRPOConfig:
     adv_scale: str = "std"           # std (GRPO) | none (Dr. GRPO)
     loss_agg: str = "token"          # token (DAPO) | seq (original GRPO)
     filter_zero_var: bool = False    # drop groups with identical rewards before the update
+    overlong_buffer: int = 0         # >0: soft length penalty over the last N tokens before max_new_tokens (DAPO)
+    overlong_factor: float = 1.0     # size of that penalty at the limit
+    train_ids: str = ""              # optional JSON list of training-problem ids to keep (difficulty filter)
     format_bonus: float = 0.0
     fallback_last_number: bool = False
 

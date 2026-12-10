@@ -10,9 +10,8 @@ import math
 
 import torch
 
-from .data import to_messages
 from .policy import generate_rollouts
-from .rewards import is_correct
+from .tasks import get_task
 
 
 def pass_at_k(n: int, c: int, k: int) -> float:
@@ -27,8 +26,9 @@ def pass_at_k(n: int, c: int, k: int) -> float:
 @torch.no_grad()
 def evaluate(model, tokenizer, problems: list[dict], n_samples: int = 1, ks=(1,),
              temperature: float = 1.0, max_new_tokens: int = 512, batch_prompts: int = 16,
-             max_prompt_len: int = 512) -> dict:
+             max_prompt_len: int = 512, task: str = "gsm8k") -> dict:
     """n_samples=1 -> greedy decoding. n_samples>1 -> sampled, reports pass@k."""
+    t = get_task(task)
     was_training = model.training
     model.eval()
     greedy = n_samples == 1
@@ -36,14 +36,15 @@ def evaluate(model, tokenizer, problems: list[dict], n_samples: int = 1, ks=(1,)
     lengths = []
     for i in range(0, len(problems), batch_prompts):
         chunk = problems[i:i + batch_prompts]
-        roll = generate_rollouts(model, tokenizer, [to_messages(p["question"]) for p in chunk],
+        roll = generate_rollouts(model, tokenizer, [t.messages(p) for p in chunk],
                                  group_size=n_samples, max_new_tokens=max_new_tokens,
                                  temperature=temperature, do_sample=not greedy,
                                  max_prompt_len=max_prompt_len)
         lengths += roll.completion_mask.sum(dim=1).tolist()
-        for j, p in enumerate(chunk):
-            texts = roll.texts[j * n_samples:(j + 1) * n_samples]
-            counts.append(sum(is_correct(t, p["gold"]) for t in texts))
+        golds = [p["gold"] for p in chunk for _ in range(n_samples)]
+        ok = t.rewards(roll.texts, golds)
+        for j in range(len(chunk)):
+            counts.append(int(sum(ok[j * n_samples:(j + 1) * n_samples])))
     if was_training:
         model.train()
     res = {"n_problems": len(problems), "n_samples": n_samples,

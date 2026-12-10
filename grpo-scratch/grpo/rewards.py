@@ -101,3 +101,26 @@ def gsm8k_reward(
             r += format_bonus
         out.append(r)
     return out
+
+
+def overlong_penalty(lengths, max_len: int, buffer: int, factor: float = 1.0) -> list[float]:
+    """DAPO-style soft overlong punishment (<= 0), added to the task reward.
+
+    0 for completions up to max_len - buffer tokens, then a linear ramp to -factor at max_len,
+    and -factor for a completion that hit the limit. buffer=0 disables it. A truncated answer
+    already scores 0 on correctness; the ramp warns the policy *before* it gets there, which is
+    the failure that collapsed the no-KL seed-1 run (lengths 290 -> 402, truncation 5% -> 21%).
+    """
+    if buffer <= 0:
+        return [0.0] * len(lengths)
+    start = max_len - buffer
+    out = []
+    for n in lengths:
+        n = int(n)
+        if n <= start:
+            out.append(0.0)
+        elif n >= max_len:
+            out.append(-factor)
+        else:
+            out.append(-factor * (n - start) / buffer)
+    return out

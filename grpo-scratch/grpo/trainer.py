@@ -22,12 +22,13 @@ import torch
 
 from .advantages import group_advantages
 from .config import GRPOConfig
-from .data import PromptSampler, load_gsm8k, to_messages
+from .data import PromptSampler, problem_id
 from .evaluate import evaluate
 from .lora import adapters_disabled, inject_lora, load_lora_state_dict, lora_parameters, lora_state_dict
 from .loss import aggregate_loss, grpo_per_token_loss
 from .policy import generate_rollouts, per_token_logps
-from .rewards import gsm8k_reward
+from .rewards import gsm8k_reward, overlong_penalty
+from .tasks import get_task
 
 
 def resolve_dtype(name: str, device: torch.device) -> torch.dtype:
@@ -85,12 +86,23 @@ class Trainer:
         self.model, self.tok = model, tokenizer
         self.device = next(self.model.parameters()).device  # an injected model decides; caught on Kaggle (CPU test model + visible GPU)
         self.n_lora_layers = prepare_model(self.model, cfg)
+        self.task = get_task(cfg.task)
         if train_problems is None:
-            train_problems, dev_problems, _ = load_gsm8k(cfg.dev_size, name=cfg.dataset)
+            kw = {"name": cfg.dataset} if cfg.dataset else {}
+            train_problems, dev_problems, _ = self.task.load(cfg.dev_size, **kw)
         self.dev = (dev_problems or [])[: cfg.eval_problems]
+        if cfg.train_ids:
+            keep = set(json.load(open(cfg.train_ids)))
+            before = len(train_problems)
+            train_problems = [p for p in train_problems if problem_id(p["question"]) in keep]
+            print(f"train_ids: kept {len(train_problems)} of {before} training problems", flush=True)
+            if not train_problems:
+                raise ValueError(f"{cfg.train_ids} matched no training problems")
         self.sampler = PromptSampler(train_problems, cfg.seed)
-        self.reward_fn = reward_fn or (lambda texts, golds, ids: gsm8k_reward(
-            texts, golds, ids, fallback_last_number=cfg.fallback_last_number, format_bonus=cfg.format_bonus))
+        if reward_fn is None and cfg.task == "gsm8k":
+            reward_fn = lambda texts, golds, ids: gsm8k_reward(  # noqa: E731
+                texts, golds, ids, fallback_last_number=cfg.fallback_last_number, format_bonus=cfg.format_bonus)
+        self.reward_fn = reward_fn or (lambda texts, golds, ids: self.task.rewards(texts, golds))
 
         self.params = lora_parameters(self.model)
         self.opt = torch.optim.AdamW(self.params, lr=cfg.lr, weight_decay=cfg.weight_decay, betas=(0.9, 0.99))
@@ -184,7 +196,7 @@ class Trainer:
         t0 = time.time()
         problems = self.sampler.next(cfg.prompts_per_step)
         self.model.eval()
-        roll = generate_rollouts(self.model, self.tok, [to_messages(p["question"]) for p in problems],
+        roll = generate_rollouts(self.model, self.tok, [self.task.messages(p) for p in problems],
                                  cfg.group_size, cfg.max_new_tokens, cfg.temperature, cfg.top_p,
                                  max_prompt_len=cfg.max_prompt_len)
         t_roll = time.time() - t0
@@ -192,12 +204,17 @@ class Trainer:
         golds = [p["gold"] for p in problems for _ in range(cfg.group_size)]
         comp_ids = [row[m.bool()].tolist() for row, m in zip(roll.input_ids[:, -roll.n_completion:], roll.completion_mask)]
         rewards = torch.tensor(self.reward_fn(roll.texts, golds, comp_ids), dtype=torch.float32)
+        pen = torch.tensor(overlong_penalty(roll.completion_mask.sum(1).tolist(), cfg.max_new_tokens,
+                                            cfg.overlong_buffer, cfg.overlong_factor), dtype=torch.float32)
+        task_reward = rewards
+        rewards = rewards + pen
         adv, zero_var = group_advantages(rewards, cfg.group_size, cfg.adv_scale)
 
         keep = ~zero_var if cfg.filter_zero_var else torch.ones_like(zero_var)
         metrics = {
             "step": self.step,
-            "reward_mean": rewards.mean().item(),
+            "reward_mean": task_reward.mean().item(),
+            "overlong_pen": pen.mean().item(),
             "reward_std": rewards.std().item() if rewards.numel() > 1 else 0.0,
             "frac_zero_var_groups": zero_var.float().mean().item(),
             "completion_len": roll.completion_mask.sum(1).float().mean().item(),
@@ -262,16 +279,16 @@ class Trainer:
     # ------------------------------------------------------------------ main loop
     def run_eval(self) -> dict:
         res = evaluate(self.model, self.tok, self.dev, n_samples=1, ks=(1,),
-                       max_new_tokens=self.cfg.eval_max_new_tokens, max_prompt_len=self.cfg.max_prompt_len)
-        res.pop("per_problem_correct")
-        res["step"] = self.step
+                       max_new_tokens=self.cfg.eval_max_new_tokens, max_prompt_len=self.cfg.max_prompt_len,
+                       task=self.cfg.task)
+        res["step"] = self.step   # per_problem_correct kept: lets scripts/compare.py pair two evals
         self._log("eval.jsonl", res)
         return res
 
     def train(self) -> None:
         cfg = self.cfg
         if self.step == 0 and self.dev and cfg.eval_every > 0:
-            print("[eval] baseline", self.run_eval())
+            print("[eval] baseline", {k: v for k, v in self.run_eval().items() if k != "per_problem_correct"})
         while self.step < cfg.steps:
             m = self.train_step()
             self.step += 1
@@ -280,6 +297,6 @@ class Trainer:
             # 4 significant figures, not 4 decimals: warmup lr (2e-6) used to print as 0.0
             print(json.dumps({k: (float(f"{v:.4g}") if isinstance(v, float) else v) for k, v in m.items()}), flush=True)
             if self.dev and cfg.eval_every > 0 and self.step % cfg.eval_every == 0:
-                print("[eval]", self.run_eval())
+                print("[eval]", {k: v for k, v in self.run_eval().items() if k != "per_problem_correct"})
             if cfg.save_every > 0 and (self.step % cfg.save_every == 0 or self.step == cfg.steps):
                 self.save()

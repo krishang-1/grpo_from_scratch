@@ -27,7 +27,7 @@ import torch  # noqa: E402
 
 from grpo import merge  # noqa: E402
 from grpo.config import GRPOConfig  # noqa: E402
-from grpo.data import load_gsm8k  # noqa: E402
+from grpo.tasks import get_task  # noqa: E402
 from grpo.evaluate import evaluate  # noqa: E402
 from grpo.trainer import load_policy  # noqa: E402
 
@@ -38,7 +38,8 @@ def floats(s):
 
 def configs(a, run_deltas):
     """Yield (name, params, deltas) for the requested mode."""
-    names = [os.path.basename(os.path.dirname(os.path.normpath(r))) for r in a.runs.split(",")]
+    names = [r.split("/")[-1].replace("@", "_") if r.startswith("hf://")
+             else os.path.basename(os.path.dirname(os.path.normpath(r))) for r in a.runs.split(",")]
     if a.mode == "scale":
         for al in floats(a.alphas):
             yield f"{names[0]} x{al:g}", {"alpha": al}, merge.scale(run_deltas[0], al)
@@ -63,13 +64,14 @@ def configs(a, run_deltas):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=["scale", "soup", "dare", "ties"], required=True)
-    p.add_argument("--runs", required=True, help="comma-separated checkpoint/ folders")
+    p.add_argument("--runs", required=True, help="comma-separated checkpoint/ folders or hf://<repo>[@step=N]")
     p.add_argument("--model_name", default=GRPOConfig.model_name)
     p.add_argument("--alphas", default="0,0.5,1,1.5,2")
     p.add_argument("--ps", default="0,0.5,0.9,0.99")
     p.add_argument("--density", type=float, default=0.2)
     p.add_argument("--lam", type=float, default=1.0)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--task", default="gsm8k", help="which task to evaluate on: gsm8k | mbpp")
     p.add_argument("--split", choices=["dev", "test"], default="dev")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--n_samples", type=int, default=1, help="1 = greedy; >1 = sampled pass@k")
@@ -88,7 +90,7 @@ def main():
     for r, d in zip(runs, run_deltas):
         print(f"[delta] {r}: {json.dumps(merge.delta_stats(d))}", flush=True)
 
-    _, dev, test = load_gsm8k(GRPOConfig.dev_size)
+    _, dev, test = get_task(a.task).load(GRPOConfig.dev_size)
     problems = dev if a.split == "dev" else test
     if a.limit:
         problems = problems[: a.limit]
@@ -100,8 +102,8 @@ def main():
         t0 = time.time()
         patcher.apply(deltas)
         res = evaluate(model, tok, problems, n_samples=a.n_samples, ks=ks, temperature=a.temperature,
-                       max_new_tokens=a.max_new_tokens, batch_prompts=a.batch_prompts)
-        row = {"mode": a.mode, "config": name, **params, "split": a.split,
+                       max_new_tokens=a.max_new_tokens, batch_prompts=a.batch_prompts, task=a.task)
+        row = {"mode": a.mode, "config": name, **params, "task": a.task, "split": a.split,
                "n_samples": a.n_samples, "seconds": round(time.time() - t0, 1),
                **{k: v for k, v in res.items() if k != "per_problem_correct"},
                "delta_fro": merge.delta_stats(deltas)["fro_norm"], "runs": runs}

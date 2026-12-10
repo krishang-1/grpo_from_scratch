@@ -19,8 +19,25 @@ def to_messages(question: str) -> list[dict]:
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": question}]
 
 
+def gsm8k_solution(answer_field: str) -> str:
+    """GSM8K's reference solution, rewritten into the format the policy is asked for: the worked
+    steps without the dataset's <<48/2=24>> calculator annotations, ending in \\boxed{answer}.
+    Used as the SFT target (grpo/sft.py); GRPO itself never sees it."""
+    import re
+    steps, _, final = answer_field.partition("####")
+    steps = re.sub(r"<<[^>]*>>", "", steps).strip()
+    return f"{steps}\nThe answer is \\boxed{{{final.strip().replace(',', '')}}}."
+
+
+def problem_id(question: str) -> str:
+    """Stable 12-hex id for a problem, from its text (GSM8K rows carry no id)."""
+    import hashlib
+    return hashlib.sha1(question.strip().encode("utf-8")).hexdigest()[:12]
+
+
 def _rows(ds) -> list[dict]:
-    return [{"question": r["question"], "gold": parse_gold(r["answer"])} for r in ds]
+    return [{"question": r["question"], "gold": parse_gold(r["answer"]), "solution": gsm8k_solution(r["answer"])}
+            for r in ds]
 
 
 def load_gsm8k(dev_size: int = 200, split_seed: int = 1234, name: str = "openai/gsm8k"):

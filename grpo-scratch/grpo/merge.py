@@ -37,8 +37,10 @@ def lora_to_deltas(state: dict[str, torch.Tensor], scaling: float) -> Deltas:
 
 
 def load_run_deltas(checkpoint_dir: str | Path) -> Deltas:
-    """Read <run>/checkpoint/lora.pt and the run's config.json (for alpha / r)."""
-    ckpt = Path(checkpoint_dir)
+    """Read <run>/checkpoint/lora.pt and the run's config.json (for alpha / r).
+    Also accepts hf://<repo>[@step=N|@rev=X] (see grpo/hub.py), e.g. a run's step-50 checkpoint."""
+    from .hub import resolve_checkpoint
+    ckpt = Path(resolve_checkpoint(str(checkpoint_dir)))
     cfg = json.loads((ckpt.parent / "config.json").read_text())
     state = torch.load(ckpt / "lora.pt", map_location="cpu")
     return lora_to_deltas(state, cfg["lora_alpha"] / cfg["lora_r"])

@@ -66,7 +66,7 @@ Always merge the **dense** ΔW, never the A/B factors (averaging factors invents
 | Q1 | Dose response: base + α·ΔW for α ∈ {0 … 2}. Linear gains? Does α > 1 extrapolate? | R0 | dev pass@1 and pass@k (n=16) per α | ~1 h eval |
 | Q2 | Soup: is avg(ΔW_R0, ΔW_R1) better than either run? | R0, R1 | dev pass@1 | ~15 min |
 | Q3 | Sparsity: how much of ΔW can DARE drop (50–99%) before accuracy falls? | R0 | dev pass@1 vs drop rate; energy in top 1% / 10% of entries | ~30 min |
-| Q4 | Do RL updates interfere less than SFT updates when merged across tasks? | GRPO + SFT adapters on GSM8K and a 2nd verifiable task (Countdown or unit-tested code) | retained accuracy on both tasks: task arithmetic vs TIES vs DARE+TIES | ~2 GRPO runs + 2 short SFT runs |
+| Q4 | Do RL updates interfere less than SFT updates when merged across tasks? | GRPO + SFT adapters on GSM8K and MBPP (Python, unit-tested; `--task mbpp`) | retained accuracy on both tasks: task arithmetic vs TIES vs DARE+TIES | ~2 GRPO runs + 2 short SFT runs |
 
 Q1 doubles as evidence for the main question: if RL only sharpens, pass@1 rises with α while
 pass@16 stays flat or falls. Run Q1–Q3 right after M1. **Decision rule for Q4:** go if Q3 shows

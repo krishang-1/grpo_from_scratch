@@ -19,7 +19,6 @@ import torch  # noqa: E402
 
 from grpo.advantages import group_advantages  # noqa: E402
 from grpo.config import parse_config  # noqa: E402
-from grpo.data import to_messages  # noqa: E402
 from grpo.lora import adapters_disabled  # noqa: E402
 from grpo.loss import aggregate_loss, grpo_per_token_loss  # noqa: E402
 from grpo.policy import _supports_logits_to_keep, generate_rollouts  # noqa: E402
@@ -63,7 +62,7 @@ def profile(tr: Trainer) -> dict:
     problems = tr.sampler.next(cfg.prompts_per_step)
     model.eval()
     with T("rollout"):
-        roll = generate_rollouts(model, tr.tok, [to_messages(p["question"]) for p in problems],
+        roll = generate_rollouts(model, tr.tok, [tr.task.messages(p) for p in problems],
                                  cfg.group_size, cfg.max_new_tokens, cfg.temperature, cfg.top_p,
                                  max_prompt_len=cfg.max_prompt_len)
     with T("reward"):

@@ -80,3 +80,43 @@ Then the pass@k version of Q1 (slower, sampled): add `--n_samples 16 --ks 1,4,16
 cd /kaggle/working/grpo_from_scratch/grpo-scratch
 python scripts/plot.py runs/R0_s0 runs/R1_s0 --out plots/R0_vs_R1.png
 ```
+
+## Second task: MBPP (Python, graded by unit tests)
+Same scripts, add `--task mbpp`. The model's code runs in a subprocess on the Kaggle machine
+(timeout + CPU/memory limits); run this only on Kaggle or another disposable machine.
+```bash
+%%bash
+cd /kaggle/working/grpo_from_scratch/grpo-scratch
+CUDA_VISIBLE_DEVICES=0 python scripts/eval.py --task mbpp --split dev --out runs/base_mbpp_dev.json
+```
+Training: `python scripts/train.py --task mbpp --output_dir runs/M0_mbpp --dtype fp16 --micro_batch_size 8 ...`
+
+## Is the gain real? Full test set + paired test (after M1)
+Every checkpoint push is a commit titled "step N", so any step can be evaluated, not just the last.
+```bash
+%%bash
+cd /kaggle/working/grpo_from_scratch/grpo-scratch
+CUDA_VISIBLE_DEVICES=0 python scripts/eval.py --split test --out runs/base_test.json > runs/e0.log 2>&1 &
+CUDA_VISIBLE_DEVICES=1 python scripts/eval.py --split test --checkpoint hf://krishang-raju/grpo-R0_s0@step=50 --out runs/R0_s50_test.json > runs/e1.log 2>&1 &
+wait
+python scripts/compare.py runs/base_test.json runs/R0_s50_test.json
+```
+
+## SFT baseline (GRPO vs SFT at a matched budget; also needed for Q4)
+```bash
+%%bash
+cd /kaggle/working/grpo_from_scratch/grpo-scratch
+CUDA_VISIBLE_DEVICES=0 python scripts/sft.py --output_dir runs/SFT_gsm8k --dtype fp16 --steps 200 --prompts_per_step 8 --micro_batch_size 4 --lr 1e-4 --eval_every 50 > runs/SFT_gsm8k.log 2>&1
+python scripts/summarize_runs.py runs/SFT_gsm8k
+```
+
+## Difficulty filter + length penalty (after pushing this update)
+```bash
+%%bash
+cd /kaggle/working/grpo_from_scratch/grpo-scratch
+CUDA_VISIBLE_DEVICES=0 python scripts/difficulty.py --dtype fp16 --shard 0 --n_shards 2 --rates_out runs/rates0.json --out runs/ids0.json > runs/diff0.log 2>&1 &
+CUDA_VISIBLE_DEVICES=1 python scripts/difficulty.py --dtype fp16 --shard 1 --n_shards 2 --rates_out runs/rates1.json --out runs/ids1.json > runs/diff1.log 2>&1 &
+wait
+python scripts/difficulty.py --merge runs/rates0.json runs/rates1.json --lo 0.1 --hi 0.9 --out runs/train_ids.json
+CUDA_VISIBLE_DEVICES=0 python scripts/train.py --output_dir runs/R4_s0 --steps 600 --dtype fp16 --temperature 0.8 --max_new_tokens 512 --micro_batch_size 8 --eval_every 100 --lr 2e-5 --beta 0.04 --filter_zero_var true --overlong_buffer 128 --train_ids runs/train_ids.json
+```
