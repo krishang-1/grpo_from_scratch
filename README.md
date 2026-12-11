@@ -8,8 +8,23 @@ training `Qwen2.5-0.5B-Instruct` on GSM8K with verifiable rewards on a
 0.5B model, and does RL add new problem-solving ability or only sharpen
 what the base model can already sample? See [PLAN.md](PLAN.md).
 
-> Status: implementation complete and tested; experiments start Dec 2026.
-> No results are claimed yet.
+## Results (full GSM8K test set, 1,319 problems)
+
+| Model | Greedy accuracy | Majority vote over 16 samples |
+|---|---|---|
+| Qwen2.5-0.5B-Instruct (base) | 43.1% | 54.6% |
+| SFT on GSM8K reference solutions | 31.0% | – |
+| SFT on the model's own correct solutions (RFT) | 39.8% | – |
+| **GRPO, 200 steps (KL 0.04 + zero-variance filtering)** | **50.4%** | **63.1%** |
+
+- **GRPO vs base, greedy:** +7.3 points, paired bootstrap 95% CI [+4.6, +10.0], McNemar p = 2e-7. About 3 GPU-hours on one free T4.
+- **Under a 16-sample majority vote:** GRPO still adds +8.5 points (63.1% vs 54.6%). Voting numbers are reported separately: they cost 16× the inference compute and are not comparable with greedy results elsewhere.
+- **SFT baselines at the same budget** (same LoRA, prompts, 200 steps, two learning rates each) both *lower* accuracy; GRPO beats them by 10.6–19.6 points (paired, p < 1e-10).
+- **The KL penalty is what keeps training stable:** without it, one of two seeds collapsed to 29.3% as answers grew to ~400 tokens and got truncated. With KL, both seeds improved (48.1%, 50.4%).
+- **Longer training doesn't help:** 600-step runs score 50.2% / 50.4%, the same as 200 steps.
+- **Mostly sharpening:** pass@1 rises 11–18 points, pass@16 only 6–9.
+
+Every number comes from a logged run; comparisons between models are paired on the same problems (`scripts/compare.py`). Full write-up with ablations, the learning-rate sweep and the merging study: see the technical report.
 
 ## Layout
 ```
@@ -28,7 +43,8 @@ grpo/
   stats.py        paired bootstrap CI + exact McNemar for comparing two models on the same problems
   hub.py          load any pushed checkpoint from HF history: hf://<repo>@step=N
   data.py         fixed train/dev/test splits, resumable prompt sampler
-scripts/          train.py, sft.py, difficulty.py, eval.py, compare.py, plot.py, merge_eval.py, profile_step.py, summarize_runs.py
+scripts/          train.py, sft.py, rft_gen.py, rft_train.py, maj_vote.py, difficulty.py, eval.py, compare.py,
+                  plot.py, merge_eval.py, profile_step.py, summarize_runs.py
 tests/            77 offline tests on a tiny random Qwen2 model (CPU, ~6 s)
 kaggle/KAGGLE.md  exact notebook cells for 2×T4, parallel runs, resume across sessions
 ```
